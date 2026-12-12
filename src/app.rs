@@ -28,6 +28,7 @@ enum Mode {
     Practice,
     Desktop,
     Paused,
+    Recentering,
 }
 fn prefs() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("VisionMouse/settings.json"))
@@ -38,7 +39,33 @@ pub fn logo() -> image::RgbaImage {
         .resize(128, 128, image::imageops::FilterType::Lanczos3)
         .into_rgba8()
 }
+#[derive(Default)]
+struct StableCenter {
+    first: Option<([f32; 2], f64)>,
+    samples: u32,
+}
+impl StableCenter {
+    fn observe(&mut self, s: Signals, cfg: Settings, time: f64) -> Option<[f32; 2]> {
+        if s.eyes.iter().any(|v| *v < cfg.eye) || (cfg.mouth_pause && s.mouth >= cfg.mouth * 0.72) {
+            *self = Self::default();
+            return None;
+        }
+        let (anchor, start) = *self.first.get_or_insert((s.nose, time));
+        if (anchor[0] - s.nose[0]).hypot(anchor[1] - s.nose[1]) > 0.012 {
+            self.first = Some((s.nose, time));
+            self.samples = 1;
+            return None;
+        }
+        self.samples += 1;
+        (self.samples >= 4 && time - start >= 0.22).then_some(s.nose)
+    }
+}
 pub struct App {
+    stable: StableCenter,
+    cameras: Vec<nokhwa::utils::CameraInfo>,
+    selected: Option<String>,
+    restart_camera: bool,
+    overlay_preview: bool,
     capture: Option<Capture>,
     stopping: bool,
     frame: Option<egui::TextureHandle>,
@@ -112,7 +139,20 @@ impl App {
             .and_then(|p| std::fs::read(p).ok())
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        let devices = crate::capture::cameras();
+        let camera_error = devices
+            .as_ref()
+            .err()
+            .map(|e| format!("Camera list: {e}"))
+            .unwrap_or_default();
+        let cameras = devices.unwrap_or_default();
+        let selected = cameras.first().map(|d| d.misc());
         Self {
+            cameras,
+            selected,
+            restart_camera: false,
+            overlay_preview: false,
+            stable: Default::default(),
             capture: None,
             stopping: false,
             frame: None,
@@ -128,7 +168,7 @@ impl App {
             mode: Mode::Practice,
             page: Page::Control,
             status: "Camera off".into(),
-            error: String::new(),
+            error: camera_error,
             key_down: false,
             show_camera: true,
             overlay: false,
@@ -143,6 +183,9 @@ impl App {
         }
     }
     fn disarm(&mut self) {
+        if matches!(self.mode, Mode::Paused | Mode::Recentering) {
+            self.center = None;
+        }
         self.mode = Mode::Practice;
         self.previous = Mode::Practice;
         self.gesture = Default::default();
@@ -162,9 +205,12 @@ impl App {
     fn toggle_pause(&mut self) {
         self.gesture.clear_eye_history();
         if self.mode == Mode::Paused {
-            self.mode = self.previous;
+            self.mode = Mode::Recentering;
+            self.stable = Default::default();
         } else {
-            self.previous = self.mode;
+            if self.mode != Mode::Recentering {
+                self.previous = self.mode;
+            }
             self.mode = Mode::Paused;
         }
     }
@@ -198,7 +244,7 @@ impl App {
             return;
         }
         let key = input::pause_key();
-        if key && !self.key_down && self.signals.is_some() {
+        if key && !self.key_down && self.signals.is_some() && self.center.is_some() {
             self.toggle_pause();
         }
         self.key_down = key;
@@ -206,6 +252,9 @@ impl App {
             if self.capture.as_ref().is_some_and(|c| c.finished()) {
                 self.capture = None;
                 self.stopping = false;
+                if std::mem::take(&mut self.restart_camera) {
+                    self.start_camera(ctx);
+                }
             }
             return;
         }
@@ -261,6 +310,14 @@ impl App {
         }
     }
     fn process(&mut self, s: Signals, time: f64) {
+        if self.mode == Mode::Recentering {
+            if let Some(new_center) = self.stable.observe(s, self.cfg, time) {
+                self.center = Some(new_center);
+                self.gesture = Default::default();
+                self.mode = self.previous;
+            }
+            return;
+        }
         if let Some(center) = self.center {
             for event in self.gesture.update(s, center, self.cfg, time) {
                 if event == Event::Pause {
@@ -327,6 +384,7 @@ impl App {
         } else {
             match self.mode {
                 Mode::Paused => "Paused",
+                Mode::Recentering => "Hold still to set your new center",
                 Mode::Desktop => "Desktop control active",
                 Mode::Practice => {
                     if self.center.is_some() {
@@ -336,6 +394,50 @@ impl App {
                     }
                 }
             }
+        }
+    }
+    fn start_camera(&mut self, ctx: &egui::Context) {
+        if let Some(device) = self.selected.clone() {
+            self.error.clear();
+            self.status = "Opening camera…".into();
+            self.capture = Some(Capture::start(ctx.clone(), device));
+        }
+    }
+    fn camera_selector(&mut self, ui: &mut egui::Ui) {
+        let old = self.selected.clone();
+        ui.horizontal_wrapped(|ui| {
+            let label = self
+                .cameras
+                .iter()
+                .find(|c| Some(c.misc()) == self.selected)
+                .map(|c| c.human_name())
+                .unwrap_or_else(|| "No camera available".into());
+            egui::ComboBox::from_label("Camera")
+                .selected_text(label)
+                .show_ui(ui, |ui| {
+                    for c in &self.cameras {
+                        ui.selectable_value(
+                            &mut self.selected,
+                            Some(c.misc()),
+                            format!("{} ({})", c.human_name(), c.index()),
+                        );
+                    }
+                });
+            if ui.button("Refresh cameras").clicked() {
+                match crate::capture::cameras() {
+                    Ok(devices) => {
+                        self.cameras = devices;
+                        if !self.cameras.iter().any(|c| Some(c.misc()) == self.selected) {
+                            self.selected = self.cameras.first().map(|d| d.misc());
+                        }
+                    }
+                    Err(e) => self.error = format!("Could not refresh cameras: {e}"),
+                }
+            }
+        });
+        if old != self.selected && self.capture.is_some() {
+            self.stop();
+            self.restart_camera = self.selected.is_some();
         }
     }
     fn controls(&mut self, ui: &mut egui::Ui) {
@@ -352,10 +454,11 @@ impl App {
         }
         ui.horizontal_wrapped(|ui| {
             if self.capture.is_none() {
-                if primary(ui, "Start camera") {
-                    self.error.clear();
-                    self.status = "Opening camera…".into();
-                    self.capture = Some(Capture::start(ui.ctx().clone()));
+                if ui
+                    .add_enabled_ui(self.selected.is_some(), |ui| primary(ui, "Start camera"))
+                    .inner
+                {
+                    self.start_camera(ui.ctx());
                 }
                 if self.capture.is_none() && ui.button("Try gesture demo").clicked() {
                     self.disarm();
@@ -384,14 +487,16 @@ impl App {
                 )
                 .clicked()
             {
+                self.disarm();
                 self.center = self.signals.map(|s| s.nose);
                 self.cursor = [0.5; 2];
-                self.disarm();
                 self.page = Page::Practice;
             }
             if ui
                 .add_enabled(
-                    self.center.is_some() && self.signals.is_some(),
+                    matches!(self.mode, Mode::Practice | Mode::Desktop)
+                        && self.center.is_some()
+                        && self.signals.is_some(),
                     egui::Button::new(if self.mode == Mode::Desktop {
                         "Practice only"
                     } else {
@@ -528,6 +633,7 @@ impl App {
     }
     fn settings(&mut self, ui: &mut egui::Ui) {
         let cfg = &mut self.cfg;
+        ui.checkbox(&mut cfg.mouth_pause, "Pause with mouth gesture");
         for (label, val, range) in [
             ("Pointer speed", &mut cfg.speed, 0.3..=2.5),
             ("Responsiveness", &mut cfg.smoothing, 0.1..=0.9),
@@ -626,6 +732,9 @@ impl eframe::App for App {
                     ui.add_space(8.);
                     match self.page {
                         Page::Control => {
+                            if self.demo.is_none() {
+                                self.camera_selector(ui);
+                            }
                             ui.checkbox(&mut self.show_camera, "Camera preview");
                             if self.show_camera {
                                 self.camera(ui);
@@ -643,7 +752,14 @@ impl eframe::App for App {
                                     ("Left click", "Blink twice"),
                                     ("Right click", "Close both eyes for 0.8 seconds"),
                                     ("Scroll", "Close one eye"),
-                                    ("Pause or resume", "Open your mouth or press F8"),
+                                    (
+                                        "Pause or resume",
+                                        if self.cfg.mouth_pause {
+                                            "Open your mouth or press F8"
+                                        } else {
+                                            "Press F8"
+                                        },
+                                    ),
                                 ] {
                                     ui.strong(a);
                                     ui.label(b);
@@ -673,7 +789,11 @@ impl eframe::App for App {
                 egui::ViewportId::from_hash_of("overlay"),
                 egui::ViewportBuilder::default()
                     .with_title("VisionMouse status")
-                    .with_inner_size([200., 84.])
+                    .with_inner_size(if self.overlay_preview {
+                        [270., 290.]
+                    } else {
+                        [245., 105.]
+                    })
                     .with_always_on_top()
                     .with_resizable(false)
                     .with_active(false),
@@ -684,9 +804,65 @@ impl eframe::App for App {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         ui.colored_label(MINT, &label);
                         ui.label(&action);
+                        ui.checkbox(&mut self.overlay_preview, "Show camera preview");
+                        if self.overlay_preview {
+                            if let Some(frame) = &self.frame {
+                                let size = frame.size_vec2();
+                                ui.image((
+                                    frame.id(),
+                                    size * (ui.available_width() / size.x).min(180. / size.y),
+                                ));
+                            } else {
+                                ui.label("Waiting for camera");
+                            }
+                        }
                     });
                 },
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod resume_tests {
+    use super::*;
+    fn sample(x: f32, mouth: f32) -> Signals {
+        Signals {
+            nose: [x, 0.5],
+            eyes: [0.4; 2],
+            mouth,
+        }
+    }
+    #[test]
+    fn resuming_after_a_posture_change_waits_for_a_new_stable_center() {
+        let mut center = StableCenter::default();
+        let cfg = Settings::default();
+        for (t, x, m) in [
+            (0., 0.3, 0.6),
+            (0.2, 0.4, 0.),
+            (0.3, 0.65, 0.),
+            (0.4, 0.65, 0.),
+            (0.5, 0.65, 0.),
+        ] {
+            assert!(center.observe(sample(x, m), cfg, t).is_none());
+        }
+        let new_center = center.observe(sample(0.65, 0.), cfg, 0.6).unwrap();
+        assert_eq!(new_center, [0.65, 0.5]);
+        assert!(
+            Gestures::default()
+                .update(sample(0.65, 0.), new_center, cfg, 0.7)
+                .is_empty()
+        );
+    }
+    #[test]
+    fn legacy_settings_enable_mouth_pause_and_disabled_gesture_does_not_pause() {
+        let mut cfg: Settings = serde_json::from_str(r#"{"speed":1.2}"#).unwrap();
+        assert!(cfg.mouth_pause);
+        cfg.mouth_pause = false;
+        assert!(
+            !Gestures::default()
+                .update(sample(0.5, 0.8), [0.5; 2], cfg, 0.)
+                .contains(&Event::Pause)
+        );
     }
 }

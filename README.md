@@ -32,9 +32,16 @@ Choose **Try gesture demo** for a camera-free walkthrough. Simulated head, eye, 
 
 ![Practice demonstration with simulated signals](docs/gesture-demo.gif)
 
+## New in v0.2.0
+
+- **Pick your webcam.** Choose a named device in the control room. Use **Refresh cameras** after connecting a webcam. Switching an active session releases the old device and opens the selected one with desktop input disabled. Set your neutral position again before enabling desktop control.
+- **Preview from the floating overlay.** Enable **Status overlay**, then select **Show camera preview** inside it. The overlay displays the mirrored feed from the active camera. Clear the checkbox to return to the compact status view.
+- **Resume from your new posture.** Pause before adjusting your chair. Resume with F8, the Resume button, or the mouth gesture, then face the camera and hold still briefly with your eyes open. VisionMouse holds all pointer, click and scroll output until it captures your new center. If tracking drops during this step, recalibrate in practice.
+- **Make mouth pause optional.** In **Settings**, clear **Pause with mouth gesture** and choose **Save settings** to keep that preference. F8 and the on-screen pause button still work.
+
 ## First session
 
-1. Open VisionMouse and select **Start camera**. Sit facing your default webcam with both eyes visible.
+1. Open VisionMouse and select **Start camera**. Sit facing your selected webcam with both eyes visible.
 2. Look straight ahead and select **Set neutral position**. In **Practice**, lean gently to move the mint pointer. Select a target with two short blinks, then try scrolling with one eye closed.
 3. Select **Enable desktop control** when comfortable. **F8** pauses and resumes while the app is running. **Stop camera** ends the session. After losing the face, the app returns to practice and asks you to enable desktop control again.
 
@@ -44,7 +51,7 @@ Choose **Try gesture demo** for a camera-free walkthrough. Simulated head, eye, 
 | Blink twice | Left click |
 | Close both eyes for 0.8 seconds | One right click per closure |
 | Close one eye and keep the other open | Scroll up or down |
-| Open your mouth | Toggle pause |
+| Open your mouth (when enabled), or press F8 | Pause or resume and recenter |
 
 **Settings** includes eye and mouth measurements while a face is visible. Adjust the thresholds to suit your resting expression, then choose **Save settings**. Preferences live in `%LOCALAPPDATA%\VisionMouse\settings.json`. Calibration belongs to the current camera session.
 
@@ -63,7 +70,7 @@ The standalone executable is `target/release/visionmouse.exe`. Its logo, detecto
 
 | Component | Responsibility |
 | --- | --- |
-| `capture.rs` | Open the default camera on demand through Nokhwa, mirror incoming frames, process them on a worker, and deliver the latest preview and measurements. |
+| `capture.rs` | Open the selected camera on demand through Nokhwa, mirror incoming frames, process them on a worker, and deliver the latest preview and measurements. |
 | `vision.rs` | Run the MediaPipe short-range face detector and 468-point face mesh with tract. Measure nose position, eyelid opening relative to eye width, and lip opening relative to mouth width. |
 | `gesture.rs` | Convert measurements into timed clicks, scrolling, pause events, and smoothed pointer velocity. |
 | `app.rs` | Manage calibration, practice, desktop control, settings, tray and optional status overlay with egui. |
@@ -77,7 +84,9 @@ Tracking uses the highest-confidence face and a square, unrotated crop. Use one 
 
 ## Local verification
 
-On an Intel Core i5-1145G7 Windows laptop, the release executable measured **29.6 MB**, down from **664.3 MB** for the original packaged folder. Both sizes are uncompressed. Eight offline tests passed, including checks on a blank frame, a face portrait, held eye closure, double blinks, scrolling and movement across frame rates.
+For v0.2.0, ten offline tests passed, including the stable-center resume and disabled mouth gesture cases. The selected HP HD Camera opened, delivered frames, stopped and reopened. The overlay preview toggle was exercised in the Windows app. Switching between two physical webcams still needs hardware validation.
+
+For the v0.1.0 baseline on an Intel Core i5-1145G7 Windows laptop, the release executable measured **29.6 MB**, down from **664.3 MB** for the original packaged folder. Both sizes are uncompressed. Eight offline tests passed, including checks on a blank frame, a face portrait, held eye closure, double blinks, scrolling and movement across frame rates.
 
 An additional hardware check opened the HP HD Camera, received a frame, stopped capture, then repeated the cycle successfully. Frame processing measured 31.3 and 31.7 ms for those two samples. The check excluded display and desktop input. A live evaluation of gesture accuracy, comfort and end-to-end pointer latency is still pending.
 

@@ -19,6 +19,7 @@ pub enum Event {
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub mouth_pause: bool,
     pub speed: f32,
     pub smoothing: f32,
     pub eye: f32,
@@ -27,6 +28,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            mouth_pause: true,
             speed: 1.,
             smoothing: 0.35,
             eye: 0.19,
@@ -60,7 +62,9 @@ impl Gestures {
         let mut events = Vec::new();
         if s.mouth > cfg.mouth && !self.mouth_open {
             self.mouth_open = true;
-            return vec![Event::Pause];
+            if cfg.mouth_pause {
+                return vec![Event::Pause];
+            }
         }
         if s.mouth < cfg.mouth * 0.72 {
             self.mouth_open = false;

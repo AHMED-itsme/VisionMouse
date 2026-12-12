@@ -17,6 +17,9 @@ use std::{
     time::Instant,
 };
 
+pub fn cameras() -> Result<Vec<nokhwa::utils::CameraInfo>> {
+    Ok(nokhwa::query(nokhwa::utils::ApiBackend::MediaFoundation)?)
+}
 pub struct Frame {
     pub loss_epoch: u64,
     pub image: ColorImage,
@@ -30,7 +33,7 @@ pub struct Capture {
     thread: thread::JoinHandle<()>,
 }
 impl Capture {
-    pub fn start(ctx: UiContext) -> Self {
+    pub fn start(ctx: UiContext, device: String) -> Self {
         let latest = Arc::new(Mutex::new(None));
         let cancel = Arc::new(AtomicBool::new(false));
         let (slot, stop) = (latest.clone(), cancel.clone());
@@ -43,14 +46,14 @@ impl Capture {
                 let desired = CameraFormat::new(Resolution::new(640, 480), FrameFormat::YUYV, 30);
                 let format =
                     RequestedFormat::new::<RgbFormat>(RequestedFormatType::Closest(desired));
-                let mut camera = Camera::new(CameraIndex::Index(0), format)
+                let mut camera = Camera::new(CameraIndex::String(device.clone()), format)
                     .or_else(|_| {
                         Camera::new(
-                            CameraIndex::Index(0),
+                            CameraIndex::String(device),
                             RequestedFormat::new::<RgbFormat>(RequestedFormatType::None),
                         )
                     })
-                    .context("Opening default camera")?;
+                    .context("Opening selected camera")?;
                 camera.open_stream().context("Starting webcam")?;
                 let mut loss_epoch = 0;
                 while !stop.load(Ordering::Acquire) {
@@ -113,7 +116,10 @@ mod tests {
     #[ignore = "opens the default webcam briefly; run with the camera owner's permission"]
     fn camera_reopens_after_stop() {
         for session in 1..=2 {
-            let capture = Capture::start(UiContext::default());
+            let capture = Capture::start(
+                UiContext::default(),
+                cameras().unwrap().first().expect("connected webcam").misc(),
+            );
             let start = Instant::now();
             let frame = loop {
                 if let Some(frame) = capture.latest.lock().unwrap().take() {
