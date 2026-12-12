@@ -1,0 +1,26 @@
+[package]
+name = "visionmouse"
+version = "0.1.0"
+edition = "2024"
+description = "A hands-free Windows mouse controlled by facial gestures"
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "accesskit"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+nokhwa = { version = "0.10", features = ["input-msmf"] }
+tract-tflite = "0.21.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tray-icon = "0.20"
+windows-sys = { version = "0.59", features = ["Win32_UI_Input_KeyboardAndMouse"] }
+anyhow = "1"
+
+[build-dependencies]
+winresource = { version = "0.1", default-features = false }
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = true
+
