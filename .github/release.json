@@ -1,0 +1,6 @@
+{
+  "tag": "v0.2.1",
+  "run": "49028448616",
+  "title": "VisionMouse 0.2.1 · Plugcam support",
+  "notes": "Adds native DirectShow capture for Plugcam and other virtual webcams alongside Media Foundation. Start the phone stream in Plugcam, choose Refresh cameras in VisionMouse, select Plugcam Camera, and start capture. Some physical webcams expose entries through both Windows backends."
+}
