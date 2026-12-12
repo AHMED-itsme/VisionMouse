@@ -18,7 +18,42 @@ use std::{
 };
 
 pub fn cameras() -> Result<Vec<nokhwa::utils::CameraInfo>> {
-    Ok(nokhwa::query(nokhwa::utils::ApiBackend::MediaFoundation)?)
+    let mf = nokhwa::query(nokhwa::utils::ApiBackend::MediaFoundation);
+    let mut list = mf.unwrap_or_default();
+    let extra = crate::directshow::supplement(&mut list);
+    if list.is_empty() {
+        extra?;
+    }
+    Ok(list)
+}
+enum Source {
+    MediaFoundation(Camera),
+    DirectShow(crate::directshow::Stream),
+}
+impl Source {
+    fn open(device: &str) -> Result<Self> {
+        if let Some(id) = device.strip_prefix("dshow:") {
+            return Ok(Self::DirectShow(crate::directshow::Stream::open(id)?));
+        }
+        let desired = CameraFormat::new(Resolution::new(640, 480), FrameFormat::YUYV, 30);
+        let format = RequestedFormat::new::<RgbFormat>(RequestedFormatType::Closest(desired));
+        let mut camera = Camera::new(CameraIndex::String(device.to_owned()), format)
+            .or_else(|_| {
+                Camera::new(
+                    CameraIndex::String(device.to_owned()),
+                    RequestedFormat::new::<RgbFormat>(RequestedFormatType::None),
+                )
+            })
+            .context("Opening selected camera")?;
+        camera.open_stream().context("Starting webcam")?;
+        Ok(Self::MediaFoundation(camera))
+    }
+    fn read(&mut self) -> Result<Option<image::RgbImage>> {
+        match self {
+            Self::DirectShow(stream) => stream.read(),
+            Self::MediaFoundation(cam) => Ok(Some(cam.frame()?.decode_image::<RgbFormat>()?)),
+        }
+    }
 }
 pub struct Frame {
     pub loss_epoch: u64,
@@ -43,22 +78,18 @@ impl Capture {
                 if stop.load(Ordering::Acquire) {
                     return Ok(());
                 }
-                let desired = CameraFormat::new(Resolution::new(640, 480), FrameFormat::YUYV, 30);
-                let format =
-                    RequestedFormat::new::<RgbFormat>(RequestedFormatType::Closest(desired));
-                let mut camera = Camera::new(CameraIndex::String(device.clone()), format)
-                    .or_else(|_| {
-                        Camera::new(
-                            CameraIndex::String(device),
-                            RequestedFormat::new::<RgbFormat>(RequestedFormatType::None),
-                        )
-                    })
-                    .context("Opening selected camera")?;
-                camera.open_stream().context("Starting webcam")?;
+                let mut camera = Source::open(&device)?;
+                let mut last_frame = Instant::now();
                 let mut loss_epoch = 0;
                 while !stop.load(Ordering::Acquire) {
-                    let buffer = camera.frame().context("Reading webcam")?;
-                    let mut rgb = buffer.decode_image::<RgbFormat>()?;
+                    let Some(mut rgb) = camera.read()? else {
+                        anyhow::ensure!(
+                            last_frame.elapsed().as_secs() < 10,
+                            "Camera has not delivered a frame for 10 seconds. Check the phone stream and restart capture."
+                        );
+                        continue;
+                    };
+                    last_frame = Instant::now();
                     let time = Instant::now();
                     image::imageops::flip_horizontal_in_place(&mut rgb);
                     let signals = model.track(&rgb)?;
@@ -80,7 +111,9 @@ impl Capture {
                     }));
                     ctx.request_repaint();
                 }
-                camera.stop_stream()?;
+                if let Source::MediaFoundation(mut cam) = camera {
+                    cam.stop_stream()?;
+                }
                 Ok(())
             })();
             if let Err(err) = result {
@@ -116,10 +149,20 @@ mod tests {
     #[ignore = "opens the default webcam briefly; run with the camera owner's permission"]
     fn camera_reopens_after_stop() {
         for session in 1..=2 {
-            let capture = Capture::start(
-                UiContext::default(),
-                cameras().unwrap().first().expect("connected webcam").misc(),
-            );
+            let capture = Capture::start(UiContext::default(), {
+                let devices = cameras().unwrap();
+                let requested = std::env::var("VISIONMOUSE_TEST_CAMERA").ok();
+                let camera = devices
+                    .iter()
+                    .find(|c| {
+                        requested
+                            .as_ref()
+                            .is_none_or(|name| &c.human_name() == name)
+                    })
+                    .expect("requested webcam");
+                println!("Opening {} ({})", camera.human_name(), camera.description());
+                camera.misc()
+            });
             let start = Instant::now();
             let frame = loop {
                 if let Some(frame) = capture.latest.lock().unwrap().take() {

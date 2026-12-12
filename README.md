@@ -32,6 +32,10 @@ Choose **Try gesture demo** for a camera-free walkthrough. Simulated head, eye, 
 
 ![Practice demonstration with simulated signals](docs/gesture-demo.gif)
 
+## Phone and virtual webcams in v0.2.1
+
+Start streaming in Plugcam, then open the VisionMouse control room, choose **Refresh cameras**, select **Plugcam Camera**, and start capture. The Windows build now discovers DirectShow video sources alongside Media Foundation webcams. The DirectShow adapter is compiled into VisionMouse. Plugcam capture, release, and reopening were verified on Windows.
+
 ## New in v0.2.0
 
 - **Pick your webcam.** Choose a named device in the control room. Use **Refresh cameras** after connecting a webcam. Switching an active session releases the old device and opens the selected one with desktop input disabled. Set your neutral position again before enabling desktop control.

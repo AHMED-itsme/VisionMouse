@@ -1,6 +1,6 @@
 [package]
 name = "visionmouse"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "A hands-free Windows mouse controlled by facial gestures"
 
@@ -16,6 +16,7 @@ windows-sys = { version = "0.59", features = ["Win32_UI_Input_KeyboardAndMouse"]
 anyhow = "1"
 
 [build-dependencies]
+cc = "1"
 winresource = { version = "0.1", default-features = false }
 
 [profile.dev]
